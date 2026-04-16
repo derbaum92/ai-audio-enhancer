@@ -1,0 +1,222 @@
+import os
+import tkinter as tk
+from tkinter import filedialog, messagebox
+import threading
+import noisereduce as nr
+import numpy as np
+import soundfile as sf
+import librosa
+
+def seleccionar_archivo():
+    ruta = filedialog.askopenfilename(
+        parent=ventana,
+        title="Selecciona un archivo de audio",
+        filetypes=[
+            ("Todos los audios", "*.wav;*.mp3;*.flac;*.ogg;*.m4a;*.mp4"),
+            ("MP4", "*.mp4"),
+            ("WAV", "*.wav"),
+            ("MP3", "*.mp3"),
+            ("FLAC", "*.flac"),
+            ("OGG", "*.ogg"),
+            ("M4A", "*.m4a"),
+            ("Todos los archivos", "*.*")
+        ]
+    )
+    ventana.lift()
+    ventana.attributes("-topmost", True)
+    ventana.after(200, lambda: ventana.attributes("-topmost", False))
+    if ruta:
+        entrada_var.set(ruta)
+
+def seleccionar_salida():
+    ruta = filedialog.asksaveasfilename(
+        parent=ventana,
+        title="Guardar audio mejorado como",
+        defaultextension=".wav",
+        filetypes=[("WAV", "*.wav"), ("FLAC", "*.flac")]
+    )
+    ventana.lift()
+    ventana.attributes("-topmost", True)
+    ventana.after(200, lambda: ventana.attributes("-topmost", False))
+    if ruta:
+        salida_var.set(ruta)
+
+def procesar():
+    entrada = entrada_var.get()
+    salida = salida_var.get()
+
+    if not entrada:
+        messagebox.showwarning("Atención", "¿Deseas seleccionar un archivo de entrada?\nSin archivo no se puede procesar.")
+        return
+
+    if not salida:
+        messagebox.showwarning("Atención", "¿Deseas definir una ruta de salida?\nSin destino no se puede guardar el resultado.")
+        return
+
+    respuesta = messagebox.askyesnocancel(
+        "Confirmar",
+        f"¿Deseas mejorar este audio?\n\nEntrada: {os.path.basename(entrada)}\nSalida: {os.path.basename(salida)}"
+    )
+
+    if respuesta is None:
+        return  # Cancelar
+    if not respuesta:
+        return  # No
+
+    # Iniciar procesamiento en hilo separado para no bloquear la UI
+    btn_procesar.config(state="disabled", text="Procesando...")
+    estado_var.set("Cargando audio...")
+    ventana.update()
+
+    hilo = threading.Thread(target=ejecutar_mejora, args=(entrada, salida))
+    hilo.start()
+
+def ejecutar_mejora(entrada, salida):
+    try:
+        estado_var.set("Cargando audio...")
+        ventana.update()
+
+        # Cargar audio — soundfile primero, pydub como respaldo para MP3/M4A
+        try:
+            audio, sr = sf.read(entrada, always_2d=False)
+            if audio.ndim == 2:
+                audio = audio.T  # (samples, ch) -> (ch, samples)
+        except Exception:
+            from pydub import AudioSegment
+            seg = AudioSegment.from_file(entrada)
+            sr = seg.frame_rate
+            samples = np.array(seg.get_array_of_samples(), dtype=np.float32)
+            samples = samples / (2 ** (seg.sample_width * 8 - 1))
+            if seg.channels == 2:
+                audio = samples.reshape((-1, 2)).T
+            else:
+                audio = samples
+
+        # Convertir a mono para procesar
+        if audio.ndim > 1:
+            audio_mono = np.mean(audio, axis=0)
+        else:
+            audio_mono = audio
+
+        estado_var.set("Reduciendo ruido de fondo...")
+        ventana.update()
+
+        # Reducción de ruido
+        audio_limpio = nr.reduce_noise(
+            y=audio_mono,
+            sr=sr,
+            stationary=False,
+            prop_decrease=float(nivel_ruido.get()) / 100
+        )
+
+        estado_var.set("Normalizando volumen...")
+        ventana.update()
+
+        # Normalización de volumen
+        max_val = np.max(np.abs(audio_limpio))
+        if max_val > 0:
+            audio_limpio = audio_limpio / max_val * 0.95
+
+        estado_var.set("Guardando archivo...")
+        ventana.update()
+
+        # Guardar resultado
+        sf.write(salida, audio_limpio, sr)
+
+        estado_var.set("✅ ¡Audio mejorado guardado exitosamente!")
+        respuesta = messagebox.askyesnocancel(
+            "Listo",
+            "¿El audio fue mejorado correctamente?\n\n¿Deseas procesar otro archivo?"
+        )
+        if respuesta:
+            entrada_var.set("")
+            salida_var.set("")
+            estado_var.set("Listo para procesar otro archivo.")
+        elif respuesta is False:
+            estado_var.set("Proceso completado.")
+        else:
+            ventana.quit()
+
+    except Exception as e:
+        messagebox.showerror("Error", f"Ocurrió un error:\n{str(e)}\n\n¿Deseas intentarlo de nuevo?")
+        estado_var.set("Error en el procesamiento.")
+    finally:
+        btn_procesar.config(state="normal", text="🎙️ Mejorar Audio")
+
+def confirmar_salir():
+    respuesta = messagebox.askyesnocancel("Salir", "¿Deseas cerrar el programa?")
+    if respuesta:
+        ventana.quit()
+    # Si es False o None, no hace nada (No / Cancelar)
+
+# ── UI ──────────────────────────────────────────────────────────────────────
+ventana = tk.Tk()
+ventana.title("🎙️ Mejorador de Audio con IA")
+ventana.geometry("520x400")
+ventana.resizable(False, False)
+ventana.configure(bg="#1e1e2e")
+
+COLOR_BG = "#1e1e2e"
+COLOR_PANEL = "#2a2a3e"
+COLOR_BTN = "#7c3aed"
+COLOR_BTN_SEC = "#374151"
+COLOR_TEXTO = "#f8f8f2"
+COLOR_SUBTEXTO = "#a0a0b0"
+
+entrada_var = tk.StringVar()
+salida_var = tk.StringVar()
+estado_var = tk.StringVar(value="Selecciona un archivo para comenzar.")
+nivel_ruido = tk.IntVar(value=75)
+
+# Título
+tk.Label(ventana, text="🎙️ Mejorador de Audio con IA", font=("Segoe UI", 14, "bold"),
+         bg=COLOR_BG, fg=COLOR_TEXTO).pack(pady=(18, 4))
+tk.Label(ventana, text="Limpia y mejora tu voz para producción musical",
+         font=("Segoe UI", 9), bg=COLOR_BG, fg=COLOR_SUBTEXTO).pack(pady=(0, 14))
+
+# Frame entrada
+frame = tk.Frame(ventana, bg=COLOR_PANEL, padx=14, pady=12)
+frame.pack(fill="x", padx=20, pady=4)
+
+tk.Label(frame, text="Archivo de entrada:", bg=COLOR_PANEL, fg=COLOR_TEXTO,
+         font=("Segoe UI", 9)).grid(row=0, column=0, sticky="w")
+tk.Entry(frame, textvariable=entrada_var, width=34, bg="#111122", fg=COLOR_TEXTO,
+         insertbackground=COLOR_TEXTO, relief="flat").grid(row=0, column=1, padx=6)
+tk.Button(frame, text="📂", command=seleccionar_archivo, bg=COLOR_BTN_SEC,
+          fg=COLOR_TEXTO, relief="flat", cursor="hand2").grid(row=0, column=2)
+
+tk.Label(frame, text="Guardar como:", bg=COLOR_PANEL, fg=COLOR_TEXTO,
+         font=("Segoe UI", 9)).grid(row=1, column=0, sticky="w", pady=(8, 0))
+tk.Entry(frame, textvariable=salida_var, width=34, bg="#111122", fg=COLOR_TEXTO,
+         insertbackground=COLOR_TEXTO, relief="flat").grid(row=1, column=1, padx=6, pady=(8, 0))
+tk.Button(frame, text="💾", command=seleccionar_salida, bg=COLOR_BTN_SEC,
+          fg=COLOR_TEXTO, relief="flat", cursor="hand2").grid(row=1, column=2, pady=(8, 0))
+
+# Nivel de reducción de ruido
+frame2 = tk.Frame(ventana, bg=COLOR_PANEL, padx=14, pady=10)
+frame2.pack(fill="x", padx=20, pady=4)
+
+tk.Label(frame2, text="Nivel de reducción de ruido:", bg=COLOR_PANEL,
+         fg=COLOR_TEXTO, font=("Segoe UI", 9)).pack(side="left")
+tk.Scale(frame2, from_=10, to=100, orient="horizontal", variable=nivel_ruido,
+         bg=COLOR_PANEL, fg=COLOR_TEXTO, highlightthickness=0,
+         troughcolor="#374151", activebackground=COLOR_BTN, length=180).pack(side="left", padx=10)
+tk.Label(frame2, textvariable=tk.StringVar(), bg=COLOR_PANEL, fg=COLOR_SUBTEXTO,
+         font=("Segoe UI", 8)).pack(side="left")
+
+# Botón principal
+btn_procesar = tk.Button(ventana, text="🎙️ Mejorar Audio", command=procesar,
+                          bg=COLOR_BTN, fg="white", font=("Segoe UI", 11, "bold"),
+                          relief="flat", cursor="hand2", padx=20, pady=8)
+btn_procesar.pack(pady=12)
+
+# Estado
+tk.Label(ventana, textvariable=estado_var, bg=COLOR_BG, fg=COLOR_SUBTEXTO,
+         font=("Segoe UI", 9), wraplength=480).pack(pady=4)
+
+# Botón salir
+tk.Button(ventana, text="Salir", command=confirmar_salir, bg=COLOR_BTN_SEC,
+          fg=COLOR_TEXTO, relief="flat", cursor="hand2", padx=10).pack(pady=(0, 10))
+
+ventana.protocol("WM_DELETE_WINDOW", confirmar_salir)
+ventana.mainloop()

@@ -1,0 +1,11 @@
+noisereduce
+librosa
+soundfile
+pydub
+numpy
+torch
+torchaudio
+scipy
+Pillow
+pygame
+matplotlib
